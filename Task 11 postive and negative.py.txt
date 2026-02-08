@@ -1,0 +1,193 @@
+Postive and negative test cases :
+
+# tests/test_guvi_login.py
+import pytest
+from selenium.webdriver.common.by import By
+from selenium.webdriver.support import expected_conditions as EC
+
+LOGIN_URL_EXPECTED = "https://www.guvi.in/sign-in/"
+
+def _safe_click(driver, wait, locator):
+    el = wait.until(EC.element_to_be_clickable(locator))
+    try:
+        el.click()
+    except Exception:
+        driver.execute_script("arguments[0].click();", el)
+
+def _open_email_login_if_present(driver, wait):
+    """
+    GUVI's sign-in page sometimes shows social auth with a 'Login with Email' control.
+    We click it if it exists so email/password fields are visible.
+    """
+    candidates = [
+        (By.XPATH, "//button[contains(., 'Login with Email')]"),
+        (By.XPATH, "//a[contains(., 'Login with Email')]"),
+        (By.XPATH, "//button[contains(translate(., 'LOGIN', 'login'), 'login')]")
+    ]
+    for locator in candidates:
+        els = driver.find_elements(*locator)
+        if els:
+            _safe_click(driver, wait, locator)
+            break
+
+@pytest.mark.positive
+def test_login_button_navigates_to_sign_in(driver, wait, base_url):
+    # 1) Visit homepage and click the Login button
+    driver.get(base_url + "/")
+    # Robust locator: anchor with href containing 'sign-in' OR link text 'Login'/'Sign in'
+    login_locators = [
+        (By.CSS_SELECTOR, "a[href*='sign-in']"),
+        (By.XPATH, "//a[normalize-space()='Login' or normalize-space()='Sign in']"),
+        (By.XPATH, "//button[normalize-space()='Login' or normalize-space()='Sign in']")
+    ]
+    for locator in login_locators:
+        if driver.find_elements(*locator):
+            _safe_click(driver, wait, locator)
+            break
+    # 2) Validate navigation URL
+    wait.until(EC.url_contains("/sign-in"))
+    assert driver.current_url.rstrip("/") == LOGIN_URL_EXPECTED.rstrip("/"), \
+        f"Expected URL {LOGIN_URL_EXPECTED}, got {driver.current_url}"
+
+@pytest.mark.negative
+def test_login_button_url_is_not_wrong_domain(driver, wait, base_url):
+    """
+    A basic negative check ensuring we did NOT land on an unexpected domain after clicking Login.
+    """
+    driver.get(base_url + "/")
+    # Same login click logic
+    for locator in [
+        (By.CSS_SELECTOR, "a[href*='sign-in']"),
+        (By.XPATH, "//a[normalize-space()='Login' or normalize-space()='Sign in']"),
+        (By.XPATH, "//button[normalize-space()='Login' or normalize-space()='Sign in']")
+    ]:
+        if driver.find_elements(*locator):
+            _safe_click(driver, wait, locator)
+            break
+    wait.until(EC.url_contains("/sign-in"))
+    assert "external.guvi.in" not in driver.current_url, \
+        f"Unexpected redirect to {driver.current_url}"
+
+@pytest.mark.positive
+def test_username_and_password_fields_visible_enabled(driver, wait):
+    driver.get(LOGIN_URL_EXPECTED)
+    _open_email_login_if_present(driver, wait)
+
+    # Try multiple robust selectors for email & password fields
+    email_locators = [
+        (By.CSS_SELECTOR, "input[type='email']"),
+        (By.CSS_SELECTOR, "input[name='email']"),
+        (By.XPATH, "//input[contains(@placeholder, 'Email') or contains(@aria-label, 'Email')]"),
+    ]
+    pwd_locators = [
+        (By.CSS_SELECTOR, "input[type='password']"),
+        (By.CSS_SELECTOR, "input[name='password']"),
+        (By.XPATH, "//input[contains(@placeholder, 'Password') or contains(@aria-label, 'Password')]"),
+    ]
+
+    # Find first available email field
+    email_el = None
+    for loc in email_locators:
+        found = driver.find_elements(*loc)
+        if found:
+            email_el = found[0]
+            break
+    assert email_el and email_el.is_displayed() and email_el.is_enabled(), \
+        "Email/username input not visible or not enabled"
+
+    # Find first available password field
+    pwd_el = None
+    for loc in pwd_locators:
+        found = driver.find_elements(*loc)
+        if found:
+            pwd_el = found[0]
+            break
+    assert pwd_el and pwd_el.is_displayed() and pwd_el.is_enabled(), \
+        "Password input not visible or not enabled"
+
+@pytest.mark.positive
+def test_submit_login_with_valid_credentials_succeeds(driver, wait, creds):
+    if not creds["username"] or not creds["password"]:
+        pytest.skip("Valid credentials not provided via --username/--password or env vars.")
+    driver.get(LOGIN_URL_EXPECTED)
+    _open_email_login_if_present(driver, wait)
+
+    # Locate fields
+    email = None
+    password = None
+    for loc in [(By.CSS_SELECTOR, "input[type='email']"),
+                (By.CSS_SELECTOR, "input[name='email']"),
+                (By.XPATH, "//input[contains(@placeholder, 'Email')]")]:
+        els = driver.find_elements(*loc)
+        if els:
+            email = els[0]; break
+    for loc in [(By.CSS_SELECTOR, "input[type='password']"),
+                (By.CSS_SELECTOR, "input[name='password']"),
+                (By.XPATH, "//input[contains(@placeholder, 'Password')]")]:
+        els = driver.find_elements(*loc)
+        if els:
+            password = els[0]; break
+    assert email and password, "Email or Password fields not found"
+
+    email.clear(); email.send_keys(creds["username"])
+    password.clear(); password.send_keys(creds["password"])
+
+    # Submit button
+    submit_locators = [
+        (By.XPATH, "//button[contains(., 'Login') or contains(., 'Sign In')]"),
+        (By.CSS_SELECTOR, "button[type='submit']")
+    ]
+    for loc in submit_locators:
+        if driver.find_elements(*loc):
+            _safe_click(driver, wait, loc)
+            break
+
+    # Validate successful login: URL changes away from sign-in, ideally to dashboard
+    wait.until(lambda d: "/sign-in" not in d.current_url)
+    # Optional stronger assertion: dashboard URL
+    assert "/dashboard" in driver.current_url or "/sign-in" not in driver.current_url, \
+        f"Expected post-login navigation, but still at {driver.current_url}"
+
+@pytest.mark.negative
+def test_submit_login_with_invalid_credentials_shows_error_or_stays(driver, wait):
+    driver.get(LOGIN_URL_EXPECTED)
+    _open_email_login_if_present(driver, wait)
+
+    # Use guaranteed invalid creds
+    email = None
+    password = None
+    for loc in [(By.CSS_SELECTOR, "input[type='email']"),
+                (By.CSS_SELECTOR, "input[name='email']"),
+                (By.XPATH, "//input[contains(@placeholder, 'Email')]")]:
+        els = driver.find_elements(*loc)
+        if els:
+            email = els[0]; break
+    for loc in [(By.CSS_SELECTOR, "input[type='password']"),
+                (By.CSS_SELECTOR, "input[name='password']"),
+                (By.XPATH, "//input[contains(@placeholder, 'Password')]")]:
+        els = driver.find_elements(*loc)
+        if els:
+            password = els[0]; break
+    assert email and password, "Email or Password fields not found"
+
+    email.clear(); email.send_keys("invalid_user@example.com")
+    password.clear(); password.send_keys("DefinitelyWrong#123")
+
+    for loc in [(By.XPATH, "//button[contains(., 'Login') or contains(., 'Sign In')]"),
+                (By.CSS_SELECTOR, "button[type='submit']")]:
+        if driver.find_elements(*loc):
+            _safe_click(driver, wait, loc)
+            break
+
+    # Negative validation: user should not leave sign-in; check error message if any
+    # Try common error selectors/texts
+    error_text_candidates = [
+        (By.XPATH, "//*[contains(., 'Invalid') or contains(., 'incorrect') or contains(., 'failed')]"),
+        (By.CSS_SELECTOR, ".error, .alert, .toast-error, .MuiAlert-root")
+    ]
+    error_found = any(driver.find_elements(*loc) for loc in error_text_candidates)
+    still_on_signin = "/sign-in" in driver.current_url
+
+    assert error_found or still_on_signin, \
+        "Expected an error message or to remain on sign-in with invalid credentials"
+``
